@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8"/>
+<title>WoT-mini: Танковая мини-игра</title>
+<style>
+body { background: #202428; color:#fff; font-family:sans-serif; margin:0; text-align:center;}
+canvas { background:#283536; margin:16px auto; display:block; border-radius:10px; border:2px solid #131;}
+h2 {margin:10px;}
+#reset { padding:10px 22px; font-size:120%; border-radius:7px; background:#68aa65; color:white; border:none; display:none;}
+#panel {margin:8px 0;}
+</style>
+</head>
+<body>
+<h2>World of Tanks&nbsp;Mini: WoT Style — корпус+башня+враги</h2>
+<div id="panel">W/S – вперёд/назад, A/D – поворот, мышь – башня, пробел/клик — выстрел</div>
+<canvas id="game" width="900" height="540"></canvas>
+<button id="reset">Сыграть ещё</button>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const mapW = canvas.width, mapH = canvas.height;
+
+// --- Карта
+const BLOCK=60, WALLS=[
+  [2,2],[3,2],[4,2],[6,4],[7,4],[8,4],[8,5],[8,6],[6,6],[5,6],[4,8],[3,8],
+  [12,3],[13,3],[13,4],[13,5],[12,5],[12,6],[13,7],[12,7],
+  [8,10],[9,10],[10,10],[10,11],[9,11],[8,11]
+];
+function getWallRects() {
+  let arr=[];
+  for (let i=0; i<WALLS.length; ++i)
+    arr.push({x:WALLS[i][0]*BLOCK+10, y:WALLS[i][1]*BLOCK+10, w:BLOCK-9, h:BLOCK-9});
+  return arr;
+}
+let wallRects = getWallRects();
+function rects_collide(a,b){return(a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y)}
+
+const keys = {};
+document.addEventListener('keydown', e=>{ keys[e.key.toLowerCase()] = true; });
+document.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()] = false; });
+
+// Ввод мыши
+let mouseX=canvas.width/2, mouseY=canvas.height/2;
+canvas.addEventListener('mousemove', e=>{
+  const r=canvas.getBoundingClientRect();
+  mouseX = (e.clientX-r.left)*canvas.width/r.width;
+  mouseY = (e.clientY-r.top)*canvas.height/r.height;
+});
+
+// Танки с корпусом и башней
+function drawTank(tank, flash) {
+  ctx.save();
+  ctx.translate(tank.x, tank.y);
+  // тень
+  ctx.save();ctx.rotate(0.1);ctx.globalAlpha=0.17;
+  ctx.fillStyle="#194";
+  ctx.beginPath();ctx.ellipse(0,10,25,15,0,0,2*Math.PI);ctx.fill();ctx.restore();
+
+  // корпус
+  ctx.rotate(tank.angle);
+  ctx.fillStyle = tank.color;
+  ctx.strokeStyle = tank.alive?"#111":"#333";
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.roundRect(-19,-30,38,60,9); ctx.fill(); ctx.stroke();
+
+  // гусеницы
+  ctx.save();
+  ctx.fillStyle="#343c46";
+  ctx.fillRect(-23,-23,7,46);
+  ctx.fillRect(16,-23,7,46);
+  ctx.restore();
+
+  ctx.restore();
+
+  // башня
+  ctx.save();
+  ctx.translate(tank.x, tank.y);
+  ctx.rotate(tank.turretAngle);
+  ctx.fillStyle="#bccab4";
+  ctx.beginPath();
+  ctx.ellipse(0,-5,15,16,0,0,2*Math.PI);ctx.fill();
+  ctx.fillStyle="#296521";
+  ctx.beginPath();
+  ctx.arc(0,-3,7,0,2*Math.PI);ctx.fill();
+  // пушка
+  ctx.fillStyle="#f2f2ef"; ctx.fillRect(-3,-30,6,28);
+
+  if (flash && tank.flashTimer>0) {
+    ctx.save();
+    ctx.globalAlpha=0.26+0.5*(tank.flashTimer/11);
+    ctx.beginPath();
+    ctx.arc(0,-7,18+tank.flashTimer,0,2*Math.PI);
+    ctx.fillStyle=tank.flashRico?"#68c7f7":"#fd5";
+    ctx.fill(); ctx.restore();
+    tank.flashTimer--;
+  }
+  ctx.restore();
+
+  // ХП
+  if (tank.hull>0) {
+    ctx.save();
+    ctx.strokeStyle=tank.isPlayer?"#fff":"#e22";
+    ctx.lineWidth=4;
+    ctx.globalAlpha=0.94;
+    ctx.beginPath();
+    ctx.arc(tank.x,tank.y-32,14,Math.PI*1.1,Math.PI*1.1+2*Math.PI*(tank.hull/tank.hullMax),false);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+// Создание танка
+function makeTank(x, y, isPlayer){
+  return {
+    x, y,
+    angle: isPlayer?-Math.PI/2:Math.PI/2,
+    turretAngle: isPlayer?-Math.PI/2:Math.PI/2,
+    color: isPlayer?"#7bbd63":"#e31e2a",
+    hull: isPlayer?170:100,
+    hullMax: isPlayer?170:100,
+    armor: isPlayer?96:55,
+    alive:true,
+    isPlayer,
+    reloading:0,
+    flashTimer:0,
+    flashRico:false,
+    v:0,
+    turn:0,
+  }
+}
+
+let player, enemies, bullets, score, running, gameOver, msg, msgColor;
+
+function resetGame() {
+  player = makeTank(BLOCK*2+40, mapH-80, true);
+  enemies=[];
+  for (let i=0; i<5; ++i) {
+    let rx = 10+Math.floor(Math.random()*5),
+        ry = 2+Math.floor(Math.random()*2);
+    enemies.push(makeTank(rx*BLOCK+32, ry*BLOCK+32, false));
+  }
+  bullets = [];
+  score = 0; msg = ""; msgColor = "#fff195";
+  running = true; gameOver = false;
+  wallRects = getWallRects();
+  document.getElementById("reset").style.display="none";
+}
+resetGame();
+
+function canMove(t,dx,dy) {
+  let rect = {x:t.x-17+dx,y:t.y-30+dy,w:34,h:60};
+  for(let w of wallRects) if(rects_collide(rect,w))return false;
+  return rect.x>3&&rect.x<mapW-36 && rect.y>3&&rect.y<mapH-55;
+}
+function aimTurret(t,tx,ty) {
+  let want = Math.atan2(ty-t.y, tx-t.x);
+  let da = ((want-t.turretAngle+Math.PI*3)%(Math.PI*2))-Math.PI;
+  if (Math.abs(da)<0.11) t.turretAngle=want;
+  else t.turretAngle+=(da>0?0.11:-0.11);
+}
+function playerControl() {
+  let maxV=2.18, maxTurn=0.052;
+  player.turn=0;
+  if(keys['a']) player.turn=-maxTurn;
+  if(keys['d']) player.turn=maxTurn;
+  player.angle += player.turn;
+  player.v *= 0.89;
+  if(keys['w']) player.v=maxV;
+  if(keys['s']) player.v=-1.02*maxV;
+  let dx=Math.cos(player.angle)*player.v,
+      dy=Math.sin(player.angle)*player.v;
+  if(canMove(player,dx,dy)){player.x+=dx;player.y+=dy;} else player.v=0;
+
+  // Базовая стрельба — башня следует за мышкой
+  aimTurret(player,mouseX,mouseY);
+  player.reloading--;
+  if((keys[' ']||keys['spacebar'])&&(player.reloading<=0)&&player.alive) {
+    let burst={
+      x:player.x+Math.cos(player.turretAngle)*28,
+      y:player.y+Math.sin(player.turretAngle)*28,
+      vx:Math.cos(player.turretAngle)*10,
+      vy:Math.sin(player.turretAngle)*10,
+      color:"#fff240",
+      from:player,
+      pen:Math.round(70+Math.random()*58),
+      anim:8
+    };
+    bullets.push(burst);
+    player.reloading=21;
+  }
+}
+canvas.addEventListener('mousedown',function(){
+  if(player.reloading<=0 && player.alive){
+    player.reloading=21;
+    bullets.push({
+      x:player.x+Math.cos(player.turretAngle)*28,
+      y:player.y+Math.sin(player.turretAngle)*28,
+      vx:Math.cos(player.turretAngle)*10,
+      vy:Math.sin(player.turretAngle)*10,
+      color:"#fff240",from:player,
+      pen:Math.round(70+Math.random()*58),anim:8
+    });
+  }
+})
+
+// ИИ врагов
+function aiControl(enemy){
+  if(!enemy.alive)return;
+  // Корпус плавно к игроку
+  let wantAngle = Math.atan2(player.y-enemy.y, player.x-enemy.x);
+  let da = ((wantAngle-enemy.angle+Math.PI*3)%(Math.PI*2))-Math.PI;
+  let rot = Math.max(-0.028, Math.min(0.028, da));
+  enemy.angle += rot;
+  aimTurret(enemy,player.x,player.y);
+
+  let movx = Math.cos(enemy.angle)*2, movy = Math.sin(enemy.angle)*2;
+  if(canMove(enemy,movx,movy)){enemy.x+=movx;enemy.y+=movy;}
+  else enemy.angle+=Math.random()*0.82-0.4;
+
+  enemy.reloading=(enemy.reloading||0)-1;
+  let ax=Math.abs(((enemy.turretAngle-enemy.angle+Math.PI*3)%(Math.PI*2))-Math.PI);
+  if(enemy.reloading<=0&&enemy.alive&&ax<0.23&&Math.random()<0.44){
+    bullets.push({
+      x:enemy.x+Math.cos(enemy.turretAngle)*21,
+      y:enemy.y+Math.sin(enemy.turretAngle)*21,
+      vx:Math.cos(enemy.turretAngle)*8,
+      vy:Math.sin(enemy.turretAngle)*8,
+      color:"#fa5670",from:enemy,
+      pen:Math.round(46+Math.random()*40)
+    });
+    enemy.reloading=36+Math.random()*12;
+  }
+}
+
+function update() {
+  if(!running)return;
+  playerControl();
+  for(let e of enemies) aiControl(e);
+
+  for(let b of bullets){b.x+=b.vx;b.y+=b.vy;if(b.anim)b.anim--;}
+  bullets=bullets.filter(b=>{
+    if(b.x<0||b.x>mapW||b.y<0||b.y>mapH)return false;
+    for(let w of wallRects)if(b.x>=w.x&&b.x<=w.x+w.w&&b.y>=w.y&&b.y<=w.y+w.h)return false;return true;
+  });
+
+  for(let b of bullets)
+    for(let t of [player,...enemies])
+      if(t.alive&&b.from!==t){
+        let dx=t.x-b.x,dy=t.y-b.y;
+        if(dx*dx+dy*dy<29*29){
+          let localAngle = ((Math.atan2(b.y-t.y, b.x-t.x) - t.angle) + Math.PI*8)%(Math.PI*2);
+          let prb=(localAngle>2.5&&localAngle<3.78)?'rear':(localAngle<0.61||localAngle>5.7)?'front':'side';
+          let ricoProb=prb==='front'?0.06:prb==='side'?0.18:0.09;
+          let rico=Math.random()<ricoProb,armor=t.armor;
+          if(prb==='side')armor=Math.round(armor*0.78);
+          if(prb==='rear')armor=Math.round(armor*0.54);
+          t.flashTimer=12;t.flashRico=rico;
+          if(!rico&&b.pen>=armor){
+            let dmg=32+Math.floor(Math.random()*28);
+            t.hull-=dmg;
+            msg=`Пробитие (${b.pen}>${armor}, ${prb}, урон ${dmg})`;msgColor="#fffda2";
+            if(t.hull<=0){t.hull=0;t.alive=false;if(!t.isPlayer)score++;else{gameOver=true;setTimeout(()=>{running=false;document.getElementById('reset').style.display='';},680);}}
+          }else if(!rico&&b.pen<armor){
+            msg=`Не пробито (${prb})`;msgColor="#ebbb86";
+          }else{
+            msg="РИКОШЕТ!"; msgColor="#80d7ff";
+          }
+          b.x=-9000;
+        }
+      }
+  if(msg&&Math.random()<0.11)msg="";
+}
+
+function render() {
+  ctx.clearRect(0,0,mapW,mapH);
+  ctx.fillStyle="#283536";
+  ctx.fillRect(0,0,mapW,mapH);
+  ctx.strokeStyle="#373f3b"; ctx.lineWidth=2.1;
+  for(let i=1;i<mapW/BLOCK;++i){
+    ctx.beginPath();ctx.moveTo(i*BLOCK,0);ctx.lineTo(i*BLOCK,mapH);ctx.stroke();
+  }
+  for(let i=1;i<mapH/BLOCK;++i){
+    ctx.beginPath();ctx.moveTo(0,i*BLOCK);ctx.lineTo(mapW,i*BLOCK);ctx.stroke();
+  }
+  for(let w of wallRects){
+    ctx.fillStyle="#919998";
+    ctx.strokeStyle="#161";
+    ctx.lineWidth=2;
+    ctx.beginPath();ctx.roundRect(w.x,w.y,w.w,w.h,10);ctx.fill();ctx.stroke();
+  }
+  for(let b of bullets){
+    ctx.save();
+    ctx.globalAlpha=0.87;ctx.fillStyle=b.color;
+    ctx.beginPath();ctx.arc(b.x,b.y,5,0,2*Math.PI);ctx.fill();ctx.restore();
+  }
+  for(let e of enemies)drawTank(e,true);
+  drawTank(player,true);
+
+  ctx.font="18px Arial";ctx.fillStyle="#fff";
+  ctx.fillText(`Ваш ХП: ${Math.max(0,Math.round(player.hull))} | Броня: ${player.armor} | Заряд: ${player.reloading>0?'...':'Готов'} | Враги: ${enemies.filter(e=>e.alive).length} | Счёт: ${score}`, 18,26);
+
+  if(msg){ctx.font="28px Arial";ctx.fillStyle=msgColor;ctx.globalAlpha=0.97;
+    ctx.fillText(msg, mapW/2-ctx.measureText(msg).width/2, 46);ctx.globalAlpha=1;
+  }
+
+  if(gameOver){
+    ctx.save();
+    ctx.globalAlpha=0.82;
+    ctx.fillStyle="#081c0e";
+    ctx.fillRect(0,0,mapW,mapH);
+    ctx.globalAlpha=1;
+    ctx.font="36px Arial";ctx.fillStyle="#fff";
+    ctx.fillText("Игра окончена!",mapW/2-120,mapH/2-9);
+    ctx.font="22px Arial";
+    ctx.fillText(`Счёт: ${score}`,mapW/2-32,mapH/2+31);
+    ctx.restore();
+  }
+}
+function loop(){update();render();if(running||gameOver)requestAnimationFrame(loop);}
+document.getElementById('reset').onclick=()=>{resetGame();loop();};
+loop();
+</script>
+</body>
+</html>
